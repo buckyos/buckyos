@@ -37,11 +37,6 @@ fn decode(text: &str) -> NfsResult<String> {
     percent_decode_str(text).decode_utf8().map(|s| s.into_owned()).map_err(|_| invalid("the address is not valid UTF-8"))
 }
 
-fn unsupported_scheme(input: &str) -> NfsError {
-    NfsError::new(ErrorCode::Unsupported, format!("'{}' cannot be mounted: only file:// and smb:// addresses are supported", input))
-        .with("reason", json!("mount_scheme"))
-}
-
 impl SmbTarget {
     pub fn url(&self) -> String {
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
@@ -122,7 +117,7 @@ impl Target {
         if text.starts_with('/') || drive {
             return Ok((Target::File { rel: normalize_rel(&text.replace('\\', "/"))? }, UrlCredentials::default()));
         }
-        Err(unsupported_scheme(text))
+        Err(NfsError::new(ErrorCode::Unsupported, "only file:// and smb:// addresses are supported").with("reason", json!("mount_scheme")))
     }
 
     pub fn url(&self) -> String {
@@ -183,7 +178,7 @@ fn parse_smb(rest: &str, encoded: bool) -> NfsResult<(Target, UrlCredentials)> {
     for seg in path.split('/').filter(|s| !s.is_empty()) {
         let seg = text(seg)?;
         if seg == "." || seg == ".." || seg.chars().any(|c| c == '\\' || c == '/' || c.is_control()) || seg.len() > 255 {
-            return Err(invalid(format!("'{}' cannot be part of a share address", seg)));
+            return Err(invalid("invalid path segment in share address"));
         }
         segments.push(seg);
     }

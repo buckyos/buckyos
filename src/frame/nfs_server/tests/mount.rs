@@ -268,7 +268,12 @@ async fn targets_and_names_are_checked() {
     assert_eq!(reason(&owner.add("/home/owner", "all", &format!("file://{}", s._tmp.path().display())).await), "mount_inside_zone");
     assert_eq!(reason(&owner.add("/home/owner", "gone", &format!("file://{}/missing", s.disk.display())).await), "mount_target");
     assert_eq!(reason(&owner.add("/home/owner", "file", &format!("file://{}/photos/readme.txt", s.disk.display())).await), "mount_target");
-    assert_eq!(reason(&owner.add("/home/owner", "x", "ftp://host/x").await), "mount_scheme");
+    let rejected = owner.add("/home/owner", "x", "ftp://user:p%40ssword@host/x").await;
+    assert_eq!(reason(&rejected), "mount_scheme");
+    assert!(!rejected.to_string().contains("p%40ssword"));
+    let malformed = owner.err("mount.add", json!({"args": {"name": "x", "target": "smb://nas/photos", "password": 546789}})).await;
+    assert_eq!(malformed["code"], "INVALID_ARGUMENT");
+    assert!(!malformed.to_string().contains("546789"));
     assert_eq!(reason(&owner.add("/home/owner", "x", "smb://nas").await), "mount_target");
     assert_eq!(owner.add("/home/owner", "a/b", &s.photos()).await["error"]["code"], "INVALID_ARGUMENT");
     assert_eq!(owner.add("/home/owner", "con", &s.photos()).await["error"]["reason"], "unportable_name");

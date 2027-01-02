@@ -721,13 +721,13 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 2026-12-01 实现。Zone 里的一个文件夹可以是指向另一个地址的链接，例如
 `cyfs:///home/lzc/photo -> smb://192.168.100.1/photo`。本版支持 `file://`（运行 nfs-server 的这台设备上的目录）和
 `smb://`（网络共享）；`cyfs://<其他 Zone>/...` 留给以后，现在返回 `UNSUPPORTED`（`reason: "mount_scheme"`）。
-`hello` 的 `features` 含 `mount`。代码在 `src/frame/nfs_server/src/mount/`（`target.rs` 地址、`os.rs` 系统调用与工具、
+`hello` 的 `features` 含 `mount`。代码在 `src/frame/nfs_server/src/mount/`（`target.rs` 地址、`os.rs` 和 `os/windows.rs` 系统调用与工具、
 `discover.rs` 局域网扫描、`mod.rs` 挂载表与方法），回归见 `tests/mount.rs`；客户端是 Desktop Files 的“添加挂载”向导。
 
 ### 15.1 在命名空间里是什么
 
-- 挂载在文件系统里就是一个符号链接，由操作系统解析：`file://` 链到那个目录；`smb://` 先用系统自带的 SMB 客户端
-  挂到 `<mount_dir>/<挂载 id>`，再链过去。服务模式的 `<mount_dir>` 在安装目录之外：Linux 是
+- 挂载在文件系统里就是一个符号链接，由操作系统解析。`file://` 链到那个目录。对于 `smb://`，Windows 直接链接到 UNC 路径，
+  Linux 和 macOS 先用系统自带的 SMB 客户端挂到 `<mount_dir>/<挂载 id>`，再链过去。服务模式的 `<mount_dir>` 在安装目录之外：Linux 是
   `/run/buckyos/mnt-<安装路径的哈希>`，macOS 是 `~/.buckyos/mnt-<哈希>`；独立模式是 `<data-dir>/mnt`。
   放在外面是因为重置、卸载、全新安装的清理（`clean_paths` 含 `local/`）和备份都会遍历 `$BUCKYOS_ROOT`，
   而服务停了内核挂载还在：挂载点如果在里面，这些操作会把共享里的文件一起删掉或打包。符号链接本身不会被跟随，
@@ -772,13 +772,15 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 - `target` 接受 `smb://[user[:password]@]host[:port]/share[/dir...]`、`\\host\share\dir`、`file:///<path>`
   和裸的绝对路径；记录里存规范形式，不含账号。地址里的账号等同于 `username` / `password` 参数。
 - `mount.browse`：`smb://host` 列出共享（用系统工具，见 §15.4；没有工具时 `UNSUPPORTED`、
-  `reason: "smb_unavailable"`，由用户手填共享名）；`smb://host/share[/dir]` 列出里面的文件夹（临时挂载这个共享，
-  向导闲置两分钟后卸载，同一时间只保留一个）；`file:///...` 列出这台设备的文件夹（Windows 的 `file:///` 是盘符）。
+  `reason: "smb_unavailable"`，由用户手填共享名）。`smb://host/share[/dir]` 列出里面的文件夹。Linux 和 macOS 同时只保留
+  一个浏览用的临时挂载，空闲两分钟后卸载。macOS 添加同一共享或其子目录时，先卸载这个临时挂载，避免重复挂载。
+  `file:///...` 列出这台设备的文件夹（Windows 的 `file:///` 是盘符）。
   以 `.` 开头的文件夹不列，最多 2000 个。
 - SMB 失败的 `reason`：`smb_auth`（`PERMISSION_DENIED`，账号或密码被拒）、`smb_share`（`NOT_FOUND`，没有这个共享
   或文件夹）、`smb_host`（`NOT_FOUND`，地址上没有文件服务器应答）、`smb_unavailable`（`UNSUPPORTED`，这个节点做不了）。
   其余：`mount_target`（目标不是已有的文件夹 / 没写共享名）、`link_privilege`（Windows 没有建符号链接的权限）。
-- 添加、移除和经 `delete` 移除写审计日志（前缀 `mount-audit`）。
+- 添加、移除和经 `delete` 移除写审计日志（前缀 `mount-audit`）。SMB 工具可能在报错时回显带密码的地址，
+  服务只用工具输出判断错误类型，错误响应、重连记录和日志都不保留原文。
 
 ### 15.4 用的是系统的哪些机制
 
@@ -786,7 +788,10 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 |---|---|---|---|
 | Linux | 内核 CIFS，直接调用 `mount(2)`（`cifs`，`MS_NOSUID\|MS_NODEV`，`soft`，`uid` / `gid` 取父目录的属主） | `smbclient -g -L`（密码经环境变量 `PASSWD`） | 需要 root（服务模式本来就是）；不依赖 `cifs-utils`，主机名在用户态解析后以 `ip=` 传入；没有账号时先试 `guest`，被拒再试匿名（`sec=none`）；卸载是 `umount2(MNT_DETACH)` |
 | macOS | `/sbin/mount_smbfs -N -o nobrowse` | `/usr/bin/smbutil view -N` | 以运行节点的用户挂载；账号在命令行地址里（进程列表可见）；访客访问一个需要账号的共享时系统报“不存在”（`smb_share`），向导此时也给出账号输入；系统的隐私保护不让未获许可的程序读网络卷，挂上但读不了时返回 `smb_unavailable` 并提示去“隐私与安全性 > 文件与文件夹 > 网络卷”放行 |
-| Windows | 链接直接指向 `\\host\share\dir`，连接用 `net use ... /persistent:no` | `net view \\host /all` | 没有挂载目录；建指向网络路径的符号链接需要管理员权限或开发者模式，本机目录退回 junction |
+| Windows | 链接直接指向 `\\host\share\dir`，用 `WNetAddConnection2W` 建立临时连接 | `NetShareEnum`（级别 1） | 按系统错误码判断失败原因，共享名和备注直接读取 UTF-16。连接密码不经过子进程命令行。本机目录仍可退回 junction |
+
+Windows 上，按默认方式以普通用户运行 BuckyOS Lite 时，添加网络共享需要开启开发者模式，或让服务以有权创建
+符号链接的身份运行。缺少该权限（包括系统错误 1314）时，`mount.add` 返回 `UNSUPPORTED` 和 `link_privilege`。
 
 非 root 的 Linux 进程（开发时的独立模式）不能挂载：`schemes.smb.available = false`。
 
@@ -818,16 +823,20 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 
 ### 15.7 已知边界
 
-- SMB 密码明文存在 filedb 里（`data/.fsdb/filedb.sqlite`，随 Zone 备份走）；macOS 上挂载时密码出现在命令行里。
+- SMB 密码明文存在 filedb 里（`data/.fsdb/filedb.sqlite`，随 Zone 备份走）。macOS 上挂载和列共享时密码会出现在工具命令行里。
 - 共享掉线后、被标成没连上之前，正在访问这个挂载里面的请求会等内核 CIFS 自己的超时（实测约 10 秒）；
   已经进到挂载里面的路径不经过上面的状态判断，要等维护循环（最长约 18 秒）把它标成没连上。
 - 扫描只覆盖本机直连的网段和 445 端口；改了端口的服务器、别的网段的服务器要手填地址。
 - Linux 的实现在 Ubuntu 24.04（内核 6.8，未装 `cifs-utils`）对 Samba 验证过：访客与账号挂载、密码含逗号和空格、
   子目录、错误分类、重启后重连、服务器掉线与恢复、换密码后重连、删除与移除、`smbclient` 列共享、局域网扫描。
-  macOS（26.7，对同一台 Samba）：`cargo check` 与挂载的单元测试通过；`mount_smbfs`（访客、账号、子目录）、
-  `smbutil view`、卸载和各类错误文本按实现所用的命令行手工跑过，输出与解析和分类一致；经 nfs-server 的整条链路
-  没有跑（SSH 会话读不了网络卷）。Windows 的实现没有在真机上验证过，也没有在 Windows 上编译过（解析器和命令行
-  拼装有单元测试）；Windows 上非管理员进程建不了指向共享的链接。
+- [#1037](https://github.com/buckyos/buckyos/issues/1037) 记录了修复前用 Samba 4.19.5 做的真机验证。
+  Windows 10 22H2 中文版（Lite 在线安装包，普通用户）复现了权限提示缺失、账号输入未出现和中文共享名乱码。
+  开启开发者模式、让系统记住凭据并手填中文共享名后，能添加挂载、浏览和读写文件。
+  macOS 27.3（Apple Silicon，图形会话中的独立版 nfs-server）复现了浏览后立即添加报 `File exists` 及错误回显密码。
+  直接添加或等临时挂载释放后再添加均成功，能列出中文目录。此前还在 macOS 26.7 手工验证过系统挂载和列共享命令。
+- #1037 修复后，在 Linux 上跑过挂载单测和接口测试。Windows x64 服务代码通过交叉编译检查，单测程序已链接。
+  macOS ARM64 只对挂载相关代码做了独立编译检查，在 Linux 上用模拟命令验证了先浏览再添加的顺序。
+  两个平台的向导流程尚未在真机复测。macOS 安装包、这两个平台重启后的自动重连和真实 NAS 设备也未验证。
 - 复制任务进出挂载用真实的复制执行器跑过（`tests/e2e/pages/filebrowser.mounts.nfsp.spec.ts`，`file://` 挂载）；
   `smb://` 挂载上的复制没有单独跑。
 - 挂载表登记的是路径：旁路把链接改名后，旧记录在下一轮维护时被清掉，新名字下只是一个普通符号链接。

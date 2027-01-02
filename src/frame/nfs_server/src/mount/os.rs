@@ -1,11 +1,16 @@
 //! What the operating system does for a mount: the SMB client of the platform
-//! (Linux kernel CIFS, macOS `mount_smbfs`, Windows UNC paths with `net use`),
+//! (Linux kernel CIFS, macOS `mount_smbfs`, Windows UNC paths),
 //! directory links, and the platform's own share listing tools.
 
 use super::target::SmbTarget;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Default)]
+#[cfg(any(windows, test))]
+mod windows;
+#[cfg(windows)]
+pub use windows::{list_shares, smb_mount, smb_read_error};
+
+#[derive(Clone, Default)]
 pub struct Credentials {
     pub username: Option<String>,
     pub password: Option<String>,
@@ -108,10 +113,7 @@ pub fn unlink_dir(link: &Path) -> std::io::Result<()> {
     }
 }
 
-fn first_line(text: &[u8]) -> String {
-    String::from_utf8_lossy(text).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string()
-}
-
+#[cfg(not(windows))]
 fn find_program(names: &[&str]) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
@@ -278,22 +280,42 @@ pub fn smbfs_url(target: &SmbTarget, creds: &Credentials) -> String {
 pub fn classify_tool_error(text: &str, target: &SmbTarget) -> Failure {
     let lower = text.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
-    let kind = if has(&["logon_failure", "access_denied", "authentication error", "permission denied", "error 86 ", "error 1326", "error 5 ", "account_disabled", "password_expired", "wrong_password"]) {
+    let kind = if has(&["logon_failure", "access_denied", "authentication error", "permission denied", "account_disabled", "password_expired", "wrong_password"]) {
         FailKind::Auth
-    } else if has(&["bad_network_name", "error 67 ", "no such file or directory", "object_name_not_found", "object_path_not_found"]) {
+    } else if has(&["bad_network_name", "no such file or directory", "object_name_not_found", "object_path_not_found"]) {
         FailKind::NoShare
-    } else if has(&["host_unreachable", "io_timeout", "connection_refused", "timed out", "host is down", "no route to host", "connection refused", "error 53 ", "unsuccessful", "network_unreachable", "name_not_found", "error 1231", "could not connect"]) {
+    } else if has(&["host_unreachable", "io_timeout", "connection_refused", "timed out", "host is down", "no route to host", "connection refused", "unsuccessful", "network_unreachable", "name_not_found", "could not connect"]) {
         FailKind::Unreachable
     } else {
         FailKind::Other
     };
+    client_failure(kind, target)
+}
+
+fn client_failure(kind: FailKind, target: &SmbTarget) -> Failure {
     let message = match kind {
         FailKind::Auth => "the server refused this account or password".to_string(),
         FailKind::NoShare => format!("'{}' has no share or folder at this address", target.host),
         FailKind::Unreachable => format!("'{}' does not answer as a file server", target.host),
-        _ => format!("the SMB client failed: {}", first_line(text.as_bytes())),
+        _ => format!("the SMB client failed for '{}'", target.host),
     };
     Failure::new(kind, message)
+}
+
+/// A share that mounted but cannot be listed.
+#[cfg(not(windows))]
+pub fn smb_read_error(target: &SmbTarget, e: &std::io::Error) -> Failure {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return client_failure(FailKind::NoShare, target);
+    }
+    if e.kind() != std::io::ErrorKind::PermissionDenied {
+        return Failure::new(FailKind::Other, format!("the share cannot be read: {}", e));
+    }
+    if cfg!(target_os = "macos") {
+        // macOS keeps network volumes from programs the user has not allowed (Privacy & Security > Files and Folders).
+        return Failure::new(FailKind::Unavailable, "macOS does not let BuckyOS read network volumes yet: allow it under Privacy & Security > Files and Folders > Network Volumes");
+    }
+    Failure::new(FailKind::Auth, "this account may not read the share")
 }
 
 #[cfg(target_os = "macos")]
@@ -323,47 +345,8 @@ pub fn smb_unmount(dir: &Path) -> OsResult<()> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(Failure::new(FailKind::Other, format!("unmounting failed: {}", first_line(&out.stderr))))
+        Err(Failure::new(FailKind::Other, format!("unmounting failed: {}", out.status)))
     }
-}
-
-/// `net use` arguments that open the connection a UNC path needs.
-pub fn net_use_args(target: &SmbTarget, creds: &Credentials) -> Vec<String> {
-    let mut args = vec!["use".to_string(), format!(r"\\{}\{}", target.host, if target.share.is_empty() { "IPC$" } else { &target.share })];
-    match creds.user() {
-        Some(user) => {
-            args.push(creds.password.clone().unwrap_or_default());
-            args.push(format!("/user:{}", user.replace('/', "\\")));
-        }
-        None => {
-            args.push(String::new());
-            args.push("/user:guest".to_string());
-        }
-    }
-    args.push("/persistent:no".to_string());
-    args
-}
-
-#[cfg(windows)]
-pub fn smb_mount(target: &SmbTarget, creds: &Credentials, _dir: &Path, _owner: (u32, u32)) -> OsResult<()> {
-    let share = PathBuf::from(target.unc().replace('/', "\\"));
-    if creds.user().is_none() && std::fs::read_dir(&share).is_ok() {
-        return Ok(());
-    }
-    let out = std::process::Command::new("net")
-        .args(net_use_args(target, creds))
-        .output()
-        .map_err(|e| Failure::new(FailKind::Unavailable, format!("net use cannot run: {}", e)))?;
-    let text = format!("{} {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
-    // 1219: the session to this server already exists under another account; the path decides.
-    if !out.status.success() && !text.contains("1219") {
-        return Err(classify_tool_error(&text, target));
-    }
-    std::fs::read_dir(&share).map(|_| ()).map_err(|e| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => Failure::new(FailKind::Auth, "the server refused this account or password"),
-        std::io::ErrorKind::NotFound => Failure::new(FailKind::NoShare, format!("'{}' has no share or folder at this address", target.host)),
-        _ => Failure::new(FailKind::Unreachable, format!("'{}' does not answer as a file server: {}", target.host, e)),
-    })
 }
 
 #[cfg(windows)]
@@ -419,23 +402,25 @@ fn columns(line: &str) -> Vec<String> {
     out
 }
 
-/// `smbutil view` (macOS) and `net view` (Windows) print a table after a line of dashes;
+/// `smbutil view` (macOS) prints a table after a line of dashes;
 /// the second column is the type, and file shares are the rows typed `Disk`.
 pub fn parse_share_table(text: &str) -> Vec<Share> {
-    let mut rows = text.lines().skip_while(|l| !l.trim_start().starts_with("---")).skip(1).map(columns).take_while(|c| !c.is_empty()).collect::<Vec<_>>();
-    // `net view` ends with a status line, which has no type column.
-    rows.retain(|c| c.len() >= 2);
-    rows.into_iter()
-        .filter(|c| c[1].eq_ignore_ascii_case("disk") && !c[0].ends_with('$'))
-        .map(|c| Share { name: c[0].clone(), comment: c.get(if cfg!(windows) { 3 } else { 2 }).cloned() })
+    text.lines()
+        .skip_while(|l| !l.trim_start().starts_with("---"))
+        .skip(1)
+        .map(columns)
+        .take_while(|c| !c.is_empty())
+        .filter(|c| c.len() >= 2 && c[1].eq_ignore_ascii_case("disk") && !c[0].ends_with('$'))
+        .map(|c| Share { name: c[0].clone(), comment: c.get(2).cloned() })
         .collect()
 }
 
 /// Which system tool lists the shares of a server here (None: the user types the share name).
 pub fn share_lister() -> Option<&'static str> {
-    if cfg!(windows) {
-        Some("net view")
-    } else if cfg!(target_os = "macos") && Path::new("/usr/bin/smbutil").is_file() {
+    #[cfg(windows)]
+    return Some("NetShareEnum");
+    #[cfg(not(windows))]
+    if cfg!(target_os = "macos") && Path::new("/usr/bin/smbutil").is_file() {
         Some("smbutil")
     } else if find_program(&["smbclient"]).is_some() {
         Some("smbclient")
@@ -444,6 +429,7 @@ pub fn share_lister() -> Option<&'static str> {
     }
 }
 
+#[cfg(not(windows))]
 pub fn list_shares(target: &SmbTarget, creds: &Credentials) -> OsResult<Vec<Share>> {
     let unavailable = || Failure::new(FailKind::Unavailable, "this system has no tool that lists the shares of a server; type the share name");
     let run = |command: &mut std::process::Command| command.stdin(std::process::Stdio::null()).output().map_err(|e| Failure::new(FailKind::Unavailable, format!("the share listing tool cannot run: {}", e)));
@@ -483,17 +469,7 @@ pub fn list_shares(target: &SmbTarget, creds: &Credentials) -> OsResult<Vec<Shar
             }
             Ok(parse_share_table(&String::from_utf8_lossy(&out.stdout)))
         }
-        _ => {
-            let ipc = SmbTarget { share: String::new(), dirs: Vec::new(), ..target.clone() };
-            if creds.user().is_some() {
-                let _ = run(std::process::Command::new("net").args(net_use_args(&ipc, creds)));
-            }
-            let out = run(std::process::Command::new("net").args(["view", &format!(r"\\{}", target.host), "/all"]))?;
-            if !out.status.success() {
-                return Err(classify_tool_error(&format!("{} {}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout)), target));
-            }
-            Ok(parse_share_table(&String::from_utf8_lossy(&out.stdout)))
-        }
+        _ => Err(unavailable()),
     }
 }
 
@@ -522,8 +498,6 @@ mod tests {
         let creds = Credentials { username: Some("l zc".into()), password: Some("p@ss/1".into()) };
         assert_eq!(smbfs_url(&nas(), &creds), "//l%20zc:p%40ss%2F1@nas/photo/2024");
         assert_eq!(smbfs_url(&SmbTarget { port: Some(1445), ..nas() }, &Credentials::default()), "//guest:@nas:1445/photo/2024");
-        assert_eq!(net_use_args(&nas(), &creds), vec!["use", r"\\nas\photo", "p@ss/1", "/user:l zc", "/persistent:no"]);
-        assert_eq!(net_use_args(&nas().with_share(""), &Credentials::default())[1], r"\\nas\IPC$");
     }
 
     #[test]
@@ -536,19 +510,36 @@ mod tests {
         let smbutil = "Share                                           Type    Comments\n-------------------------------\nphoto                                           Disk    \nMy Share                                        Disk    Stuff here\nIPC$                                            Pipe    IPC Service\n\n3 shares listed\n";
         let names: Vec<String> = parse_share_table(smbutil).into_iter().map(|s| s.name).collect();
         assert_eq!(names, vec!["photo", "My Share"]);
-        let net_view = "Shared resources at \\\\nas\r\n\r\nShare name  Type  Used as  Comment\r\n\r\n-------------------------------------------------------------------------------\r\nphoto       Disk\r\nC$          Disk           Default share\r\nUsers       Disk\r\nThe command completed successfully.\r\n";
-        let names: Vec<String> = parse_share_table(net_view).into_iter().map(|s| s.name).collect();
-        assert_eq!(names, vec!["photo", "Users"]);
+        let localized = "共享名  类型  备注\n------------------\n照片  Disk  家庭相册\n";
+        assert_eq!(parse_share_table(localized), vec![Share { name: "照片".into(), comment: Some("家庭相册".into()) }]);
     }
 
     #[test]
     fn tool_errors_are_told_apart() {
         let kind = |text: &str| classify_tool_error(text, &nas()).kind;
         assert_eq!(kind("session setup failed: NT_STATUS_LOGON_FAILURE"), FailKind::Auth);
+        assert_eq!(kind("会话建立失败：NT_STATUS_LOGON_FAILURE"), FailKind::Auth);
+        assert_eq!(kind("连接共享“照片”失败：NT_STATUS_BAD_NETWORK_NAME"), FailKind::NoShare);
         assert_eq!(kind("mount_smbfs: server rejected the connection: Authentication error"), FailKind::Auth);
         assert_eq!(kind("tree connect failed: NT_STATUS_BAD_NETWORK_NAME"), FailKind::NoShare);
-        assert_eq!(kind("System error 53 has occurred."), FailKind::Unreachable);
         assert_eq!(kind("do_connect: Connection to nas failed (Error NT_STATUS_HOST_UNREACHABLE)"), FailKind::Unreachable);
         assert_eq!(kind("something else"), FailKind::Other);
+    }
+
+    #[test]
+    fn tool_errors_never_echo_credentials() {
+        let creds = Credentials { username: Some("nasuser".into()), password: Some("p@ss/1".into()) };
+        let url = smbfs_url(&nas(), &creds);
+        for text in [
+            format!("mount_smbfs: mount error: {url}: File exists"),
+            format!("smbutil: {url}: 服务器拒绝访问"),
+            format!("mount_smbfs: {url}: Authentication error"),
+            "smbclient: //nasuser:p@ss/1@nas/photo: failure".into(),
+        ] {
+            let error = classify_tool_error(&text, &nas());
+            assert!(!error.message.contains("nasuser"));
+            assert!(!error.message.contains("p%40ss%2F1"));
+            assert!(!error.message.contains("p@ss/1"));
+        }
     }
 }

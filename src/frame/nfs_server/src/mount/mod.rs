@@ -85,6 +85,7 @@ struct Health {
 
 struct BrowseMount {
     key: String,
+    target: SmbTarget,
     dir: PathBuf,
     used: Instant,
 }
@@ -96,7 +97,7 @@ pub struct MountMgr {
     retries: Mutex<HashMap<String, Retry>>,
     health: Mutex<HashMap<String, Health>>,
     /// The one share the wizard is looking into.
-    browse: Mutex<Option<BrowseMount>>,
+    browse: Arc<tokio::sync::Mutex<Option<BrowseMount>>>,
 }
 
 fn key(root: &str, rel: &str) -> Key {
@@ -320,18 +321,6 @@ fn mount_share(target: &SmbTarget, creds: &Credentials, dir: &Path, owner: (u32,
     result
 }
 
-/// A share that mounted but cannot be listed.
-fn unreadable(e: &std::io::Error) -> Failure {
-    if e.kind() != std::io::ErrorKind::PermissionDenied {
-        return Failure::new(FailKind::Other, format!("the share cannot be read: {}", e));
-    }
-    if cfg!(target_os = "macos") {
-        // macOS keeps network volumes from programs the user has not allowed (Privacy & Security > Files and Folders).
-        return Failure::new(FailKind::Unavailable, "macOS does not let BuckyOS read network volumes yet: allow it under Privacy & Security > Files and Folders > Network Volumes");
-    }
-    Failure::new(FailKind::Auth, "this account may not read the share")
-}
-
 fn unmount_share(dir: &Path) {
     if !os::USES_MOUNT_DIR {
         return;
@@ -551,8 +540,24 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tokio::task::spawn_blocking(work).await.map_err(|e| internal(format!("mount worker failed: {}", e)))
 }
 
+fn windows_link_privilege_error(e: &std::io::Error) -> bool {
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn release_browse_for_add(slot: &mut Option<BrowseMount>, target: &SmbTarget, unmount: impl FnOnce(&Path) -> os::OsResult<()>) -> os::OsResult<()> {
+    let Some(held) = slot else { return Ok(()) };
+    if held.target.host == target.host && held.target.port == target.port && held.target.share.eq_ignore_ascii_case(&target.share) {
+        unmount(&held.dir)?;
+        let _ = std::fs::remove_dir(&held.dir);
+        *slot = None;
+    }
+    Ok(())
+}
+
 async fn op_add(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<Value> {
-    let parsed: AddArgs = serde_json::from_value(args.clone()).map_err(|e| invalid(format!("bad mount.add args: {}", e)))?;
+    let parsed: AddArgs = serde_json::from_value(args.clone()).map_err(|_| invalid("bad mount.add args"))?;
     let (target, in_url) = Target::parse(&parsed.target)?;
     let parent = state.mount_parent(actor, args)?;
     let Node::Native { root, rel, .. } = &parent else { unreachable!() };
@@ -599,11 +604,15 @@ async fn op_add(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<V
             let (smb, creds, dir, owner) = (smb.clone(), credentials(&record), state.mounts.dir_of(&id), owner_of(&full));
             let link_target = os::link_target(&smb, &dir);
             let probe = link_target.clone();
+            #[cfg(target_os = "macos")]
+            let mut browse = state.mounts.browse.clone().lock_owned().await;
             blocking(move || {
+                #[cfg(target_os = "macos")]
+                release_browse_for_add(&mut browse, &smb, os::smb_unmount)?;
                 mount_share(&smb, &creds, &dir, owner)?;
                 std::fs::read_dir(&probe).map(|_| ()).map_err(|e| {
                     unmount_share(&dir);
-                    unreadable(&e)
+                    os::smb_read_error(&smb, &e)
                 })
             })
             .await?
@@ -620,7 +629,7 @@ async fn op_add(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<V
         undo(state);
         return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
             exists()
-        } else if e.kind() == std::io::ErrorKind::PermissionDenied && cfg!(windows) {
+        } else if cfg!(windows) && windows_link_privilege_error(&e) {
             NfsError::new(ErrorCode::Unsupported, "Windows only lets administrators (or Developer Mode) create links to network shares").with("reason", json!("link_privilege"))
         } else {
             NfsError::from(e).ctx("create mount link")
@@ -722,7 +731,7 @@ async fn op_discover(_state: &SharedState) -> NfsResult<Value> {
     }))
 }
 
-fn dir_names(dir: &Path) -> NfsResult<(Vec<String>, bool)> {
+fn dir_names(dir: &Path) -> std::io::Result<(Vec<String>, bool)> {
     let mut names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
         .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()))
@@ -773,19 +782,7 @@ async fn op_browse(state: &SharedState, actor: &Actor, args: &Value) -> NfsResul
                     "entries": shares.iter().map(|s| json!({"name": s.name, "kind": "share", "comment": s.comment, "url": smb.child(&s.name).url()})).collect::<Vec<_>>(),
                 }));
             }
-            let share = smb.with_share(&smb.share);
-            let root = browse_share(state, &share, &creds).await?;
-            let dir = smb.dirs.iter().fold(root, |p, seg| p.join(seg));
-            let (names, truncated) = match blocking(move || dir_names(&dir)).await? {
-                Ok(listed) => listed,
-                Err(e) => {
-                    // A browse mount that stopped answering is not kept for the next look.
-                    if let Some(old) = state.mounts.browse.lock().unwrap().take() {
-                        tokio::task::spawn_blocking(move || unmount_share(&old.dir));
-                    }
-                    return Err(if e.code == ErrorCode::NotFound { e.with("reason", json!("smb_share")) } else { e });
-                }
-            };
+            let (names, truncated) = browse_share(state, &smb, creds).await?;
             Ok(json!({
                 "target": smb.url(),
                 "parent": parent,
@@ -798,32 +795,46 @@ async fn op_browse(state: &SharedState, actor: &Actor, args: &Value) -> NfsResul
 }
 
 /// The share the wizard looks into stays mounted while it is being browsed.
-async fn browse_share(state: &SharedState, share: &SmbTarget, creds: &Credentials) -> NfsResult<PathBuf> {
+async fn browse_share(state: &SharedState, smb: &SmbTarget, creds: Credentials) -> NfsResult<(Vec<String>, bool)> {
     use sha2::{Digest, Sha256};
+    let share = smb.with_share(&smb.share);
+    let dirs = smb.dirs.clone();
     let digest = Sha256::digest(format!("{}\n{}\n{}", share.url(), creds.username.as_deref().unwrap_or(""), creds.password.as_deref().unwrap_or("")).as_bytes());
     let browse_key = hex::encode(&digest[..8]);
-    let stale = {
-        let mut slot = state.mounts.browse.lock().unwrap();
-        match slot.as_mut() {
-            Some(held) if held.key == browse_key => {
-                held.used = Instant::now();
-                return Ok(os::link_target(share, &held.dir));
-            }
-            _ => slot.take(),
-        }
-    };
+    let mut slot = state.mounts.browse.clone().lock_owned().await;
     let dir = state.mounts.mnt_dir.join(format!(".browse-{}", browse_key));
-    let (target, account, at, owner) = (share.clone(), creds.clone(), dir.clone(), owner_of(&state.config.data_dir));
+    let data_dir = state.config.data_dir.clone();
     blocking(move || {
-        if let Some(old) = stale {
-            unmount_share(&old.dir);
+        let held = match slot.as_mut() {
+            Some(held) if held.key == browse_key => held,
+            _ => {
+                if let Some(old) = slot.take() {
+                    unmount_share(&old.dir);
+                }
+                mount_share(&share, &creds, &dir, owner_of(&data_dir)).map_err(failure)?;
+                slot.insert(BrowseMount { key: browse_key, target: share, dir, used: Instant::now() })
+            }
+        };
+        let root = os::link_target(&held.target, &held.dir);
+        let path = dirs.iter().fold(root, |p, seg| p.join(seg));
+        match dir_names(&path) {
+            Ok(listed) => {
+                held.used = Instant::now();
+                Ok(listed)
+            }
+            Err(e) => {
+                let error = if cfg!(windows) || e.kind() == std::io::ErrorKind::NotFound {
+                    failure(os::smb_read_error(&held.target, &e))
+                } else {
+                    NfsError::from(e)
+                };
+                unmount_share(&held.dir);
+                *slot = None;
+                Err(error)
+            }
         }
-        mount_share(&target, &account, &at, owner)
     })
     .await?
-    .map_err(failure)?;
-    *state.mounts.browse.lock().unwrap() = Some(BrowseMount { key: browse_key, dir: dir.clone(), used: Instant::now() });
-    Ok(os::link_target(share, &dir))
 }
 
 /// One maintenance pass: forget mounts whose link is gone, connect the shares that are not, drop what the wizard left.
@@ -868,12 +879,14 @@ pub async fn maintain(state: &SharedState) {
             }
         }
     }
-    let idle = {
-        let mut slot = state.mounts.browse.lock().unwrap();
-        if slot.as_ref().is_some_and(|b| b.used.elapsed() > BROWSE_IDLE) { slot.take() } else { None }
-    };
-    if let Some(old) = idle {
-        let _ = tokio::task::spawn_blocking(move || unmount_share(&old.dir)).await;
+    if let Ok(mut slot) = state.mounts.browse.clone().try_lock_owned() {
+        if slot.as_ref().is_some_and(|b| b.used.elapsed() > BROWSE_IDLE) {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(old) = slot.take() {
+                    unmount_share(&old.dir);
+                }
+            }).await;
+        }
     }
 }
 
@@ -906,6 +919,39 @@ mod tests {
 
     fn record(root: &str, path: &str) -> MountRecord {
         MountRecord { id: path.replace('/', "-"), root: root.into(), path: path.into(), target: "file:///srv/x".into(), username: None, password: None, created_by: "system".into(), created_at: 0 }
+    }
+
+    #[test]
+    fn windows_link_privilege_includes_privilege_not_held() {
+        use std::io::{Error, ErrorKind};
+        assert!(windows_link_privilege_error(&Error::from_raw_os_error(1314)));
+        assert!(windows_link_privilege_error(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(!windows_link_privilege_error(&Error::from(ErrorKind::AlreadyExists)));
+    }
+
+    #[test]
+    fn adding_a_subfolder_releases_only_its_browsed_share() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".browse-test");
+        std::fs::create_dir(&dir).unwrap();
+        let share = SmbTarget { host: "nas".into(), port: None, share: "照片".into(), dirs: vec![] };
+        let mut slot = Some(BrowseMount { key: "test".into(), target: share.clone(), dir: dir.clone(), used: Instant::now() });
+        for other in [
+            share.with_share("media"),
+            SmbTarget { port: Some(1445), ..share.clone() },
+            SmbTarget { host: "other".into(), ..share.clone() },
+        ] {
+            release_browse_for_add(&mut slot, &other, |_| panic!("unrelated share")).unwrap();
+        }
+        assert!(release_browse_for_add(&mut slot, &share, |_| Err(Failure::new(FailKind::Other, "busy"))).is_err());
+        assert!(slot.is_some() && dir.exists());
+        release_browse_for_add(&mut slot, &share.child("旅行"), |path| {
+            assert_eq!(path, dir);
+            Ok(())
+        })
+        .unwrap();
+        assert!(slot.is_none() && !dir.exists());
+        release_browse_for_add(&mut slot, &share, |_| panic!("already unmounted")).unwrap();
     }
 
     #[test]

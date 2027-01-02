@@ -116,7 +116,7 @@ nfs_server --listen 127.0.0.1:3260 --debug-api \
 | 批量下载 | `zip_start` / `zip_status` / `zip_cancel` + `GET /nfs/v1/zip/{id}/{name}`(实现扩展) | ✅ 文件夹或多项先打成一个临时 ZIP 再下载;上限 2 GiB、10,000 项(`hello.zip`),只有发起的用户能取;临时包在 `<data_dir>/zip_downloads`,保留 1 小时,启动时清空;详见产品文档 §16 |
 | 压缩包 | `resolve`/`stat`/`list`/`read`/`repr`/`copy_submit` 进入 ZIP / 7z / tar(含 .tar.gz 等)/ 单个压缩文件 + `archive.unlock` / `archive.forget`(实现扩展) | ✅ 只读;见下文「压缩包浏览」 |
 
-| 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录:系统符号链接 + 系统 SMB 客户端(Linux 内核 CIFS 已在真机验证;macOS、Windows 未验证);局域网扫描、列共享;见 `product/bucky_file/nfs_server.md` §15 |
+| 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录，支持局域网扫描和列共享。Windows 普通用户添加共享需开启开发者模式。各平台机制与验证范围见 `product/bucky_file/nfs_server.md` §15 |
 
 当前代码在 `hello` 中声明的能力包括 `view` `collection` `reference-binding` `search.name` `acl` `grant.app` `share` `mount` `rating`,
 找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)、
